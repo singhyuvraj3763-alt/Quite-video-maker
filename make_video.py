@@ -56,6 +56,7 @@ VOICE = os.environ.get("VOICE", DEFAULT_VOICE)
 
 # Pause (seconds) added after a line's voice. Gemini picks one per line.
 PAUSES = {"short": 0.12, "medium": 0.3, "long": 0.55, "dramatic": 0.9}
+
 STYLE = os.environ.get(
     "STYLE",
     "cinematic historical illustration, painterly, dramatic lighting, rich warm earthy tones, "
@@ -68,10 +69,12 @@ POLL_MODEL = os.environ.get("POLL_MODEL", "").strip()
 IMG_GAP = float(os.environ.get("IMG_GAP", "3" if POLLINATIONS_TOKEN else "20"))  # seconds between requests
 IMG_TRIES = int(os.environ.get("IMG_TRIES", "8"))        # attempts per image per round
 REPAIR_ROUNDS = int(os.environ.get("REPAIR_ROUNDS", "4"))  # extra rounds for images that still failed
+
 # Series support: same TOPIC for every part, only these three change
 PART = int(os.environ.get("PART", "1") or 1)
 TOTAL_PARTS = int(os.environ.get("TOTAL_PARTS", "1") or 1)
-PART_FOCUS = os.environ.get("PART_FOCUS", "").strip()
+PART_FOCUS = os.environ.get("PART_FOCUS", "").strip()  # e.g. "Normans to the Wars of the Roses, 1066-1485"
+
 WORK = Path("work")
 OUT = Path("out")
 
@@ -232,10 +235,11 @@ def make_script(topic: str, n_scenes: int) -> dict:
             "breathing. Never mix Latin letters into 'line'.\n"
         )
         callout_rule = "short Hindi badge in Devanagari, 2-4 words, NO emojis (e.g. 'जून 1576', 'हल्दीघाटी')"
+
     series_rules = ""
     if TOTAL_PARTS > 1:
         series_rules = (
-            f"SERIES: This video is PART {PART} of {TOTAL_PARTS} on the topic. "
+            f"SERIES: This video is PART {PART} of {TOTAL_PARTS} on the topic above. "
             "Cover ONLY this part. Do NOT cover events that belong to the other parts.\n"
         )
         if PART_FOCUS:
@@ -249,18 +253,18 @@ def make_script(topic: str, n_scenes: int) -> dict:
             series_rules += "Scene 1 beat 2 is a one-line recap of what happened in the previous part.\n"
         if PART < TOTAL_PARTS:
             series_rules += (
-                f"The LAST scene ends on a cliffhanger that tees off Part {PART + 1} "
+                f"The LAST scene ends on a cliffhanger that teases Part {PART + 1} "
                 "(this replaces the closing reflection).\n"
             )
         else:
             series_rules += "This is the FINAL part: end with a conclusion about the whole story.\n"
-            series_rules += f"The title must clearly say Part {PART}.\n"
-          
+        series_rules += f"The title must clearly say Part {PART}.\n"
+
     prompt = (
         "You are a master documentary storyteller writing a high-retention YouTube video.\n"
         f"Topic: {topic}\n"
-        f"{lang_rules}\n"
         f"{series_rules}"
+        f"{lang_rules}\n"
         f"Create exactly {n_scenes} chronological scenes. Each scene has EXACTLY 3 beats.\n"
         "A beat = one narration 'line' + the 'image' that will be shown while that exact line is spoken.\n\n"
         "STORYTELLING RULES:\n"
@@ -322,9 +326,12 @@ def make_script(topic: str, n_scenes: int) -> dict:
         scenes[0]["beats"][0]["pause"] = "long"
 
     log(f"Script ready: {len(scenes)} scenes, {sum(len(s['beats']) for s in scenes)} lines.")
+    title = clean_text(data.get("title", topic))
+    if TOTAL_PARTS > 1 and "Part" not in title and "भाग" not in title:
+        title += f" - Part {PART}"
     return {
         "topic": topic,
-        "title": clean_text(data.get("title", topic)),
+        "title": title,
         "description": clean_text(data.get("description", "")),
         "scenes": scenes,
     }
@@ -388,7 +395,7 @@ def _throttle() -> None:
     _last_img_request = time.time()
 
 
-def generate_image(visual: str, path: Path, seed: int) -> bool:
+def generate_image_pollinations(visual: str, path: Path, seed: int) -> bool:
     """Try hard. Returns True only if a real, non-black, non-duplicate image was saved."""
     full_prompt = f"{visual}, {STYLE}"[:450]
     headers = {"User-Agent": "DocumentaryPipeline/5.2"}
@@ -445,6 +452,62 @@ def generate_image(visual: str, path: Path, seed: int) -> bool:
     return False
 
 
+_cf_out = False  # set True when Cloudflare's free daily allowance is used up
+
+
+def generate_image_cloudflare(visual: str, path: Path) -> bool:
+    """Cloudflare Workers AI (FLUX.1 schnell). Free: 10,000 neurons/day, resets 00:00 UTC."""
+    global _cf_out
+    import base64
+    acct = os.environ.get("CF_ACCOUNT_ID", "").strip()
+    token = os.environ.get("CF_API_TOKEN", "").strip()
+    url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    prompt = f"{visual}, {STYLE}, wide cinematic composition, subject in the center"[:1800]
+    for attempt in range(4):
+        try:
+            r = requests.post(url, headers={"Authorization": f"Bearer {token}"},
+                              json={"prompt": prompt, "steps": 6}, timeout=120)
+            if r.status_code == 200:
+                b64 = (r.json().get("result") or {}).get("image")
+                if b64:
+                    raw = base64.b64decode(b64)
+                    digest = hashlib.md5(raw).hexdigest()
+                    tmp = path.with_suffix(".raw")
+                    tmp.write_bytes(raw)
+                    img = Image.open(tmp).convert("RGB")
+                    tmp.unlink(missing_ok=True)
+                    if digest in _seen_hashes or not is_good_image(img):
+                        log("    Cloudflare gave a repeated/flat image, retrying")
+                    else:
+                        _seen_hashes.add(digest)
+                        fit_cover(img).save(path, quality=94)  # square image is cropped to 16:9
+                        return True
+            elif r.status_code in (401, 403):
+                fatal(f"Cloudflare rejected the token (status {r.status_code}). "
+                      "Check CF_ACCOUNT_ID and CF_API_TOKEN secrets.")
+            elif r.status_code == 429 or "neuron" in r.text.lower() or "limit" in r.text.lower():
+                log(f"    Cloudflare daily free limit reached (status {r.status_code}). Message: {r.text[:150]}")
+                _cf_out = True
+                return False
+            else:
+                log(f"    Cloudflare status {r.status_code}: {r.text[:150]}")
+        except Exception as e:
+            log(f"    Cloudflare error: {type(e).__name__}: {e}")
+        time.sleep(10 * (attempt + 1))
+    return False
+
+
+def generate_image(visual: str, path: Path, seed: int) -> bool:
+    """Cloudflare first (if its keys are set), then Pollinations (if its key is set)."""
+    cf_ready = bool(os.environ.get("CF_ACCOUNT_ID", "").strip() and os.environ.get("CF_API_TOKEN", "").strip())
+    if cf_ready and not _cf_out:
+        if generate_image_cloudflare(visual, path):
+            return True
+    if cf_ready and not POLLINATIONS_TOKEN:
+        return False  # no second provider; the repair/borrow logic takes over
+    return generate_image_pollinations(visual, path, seed)
+
+
 def borrow_neighbor(idx: int, paths: list, good: list) -> bool:
     """Give a failed image a mirrored/cropped copy of the nearest good image (never black)."""
     order = sorted((i for i in range(len(paths)) if good[i]), key=lambda i: abs(i - idx))
@@ -457,7 +520,9 @@ def borrow_neighbor(idx: int, paths: list, good: list) -> bool:
         except Exception:
             continue
     return False
-  # ==================== Voiceover Engine ====================
+
+
+# ==================== Voiceover Engine ====================
 async def _edge(text: str, path: Path) -> None:
     import edge_tts
     communicate = edge_tts.Communicate(text, VOICE, rate=VOICE_RATE, pitch=VOICE_PITCH)
