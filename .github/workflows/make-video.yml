@@ -1,86 +1,67 @@
-name: Make Documentary Video
+name: Make Documentary Video or Short
 
 on:
   workflow_dispatch:
     inputs:
       topic:
-        description: "Video topic (keep the SAME for every part)"
+        description: 'Video Topic (e.g., Ratan Tata Unknown Story)'
         required: true
-        default: "History of England"
-      part:
-        description: "Which part is this? (1, 2, 3...)"
-        required: true
-        default: "1"
-      total_parts:
-        description: "How many parts in total? (1 = single video)"
-        required: true
-        default: "1"
-      part_focus:
-        description: "What THIS part covers (recommended for series)"
-        required: false
-        default: ""
+        type: string
       language:
-        description: "hi or en"
+        description: 'Voiceover & Script Language'
         required: true
-        default: "hi"
-      scenes:
-        description: "Number of scenes (3 images each)"
+        default: 'Hindi'
+        type: choice
+        options:
+          - Hindi
+          - English
+      video_format:
+        description: 'Video Aspect Ratio'
         required: true
-        default: "15"
-      style:
-        description: "Image style line (optional)"
-        required: false
-        default: ""
-      resume:
-        description: "Resume a previous run? (1 = yes, leave empty = no)"
-        required: false
-        default: ""
+        default: '9:16'
+        type: choice
+        options:
+          - '9:16'
+          - '16:9'
 
 jobs:
-  build:
+  build-video:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
     steps:
-      - name: Check out repo
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: '3.11'
 
-      - name: Install ffmpeg and fonts
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core fonts-dejavu-core
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra
 
-      - name: Install Python packages
-        run: pip install requests pillow edge-tts gTTS
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Build video
+      - name: Generate Video
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          POLLINATIONS_TOKEN: ${{ secrets.POLLINATIONS_TOKEN }}
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          TOPIC: ${{ github.event.inputs.topic }}
-          PART: ${{ github.event.inputs.part }}
-          TOTAL_PARTS: ${{ github.event.inputs.total_parts }}
-          PART_FOCUS: ${{ github.event.inputs.part_focus }}
-          LANGUAGE: ${{ github.event.inputs.language }}
-          SCENES: ${{ github.event.inputs.scenes }}
-          RESUME: ${{ github.event.inputs.resume }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+          VIDEO_TOPIC: ${{ github.event.inputs.topic }}
+          VIDEO_LANGUAGE: ${{ github.event.inputs.language }}
+          VIDEO_FORMAT: ${{ github.event.inputs.video_format }}
         run: |
-          if [ -n "${{ github.event.inputs.style }}" ]; then
-            export STYLE="${{ github.event.inputs.style }}"
-          fi
-          python make_video.py full
+          python make_video.py
 
-      - name: Upload video
-        if: always()
+      - name: Upload Video Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: documentary-video-part-${{ github.event.inputs.part }}
+          name: video-${{ github.event.inputs.video_format }}-${{ github.run_number }}
           path: |
-            out/
-            script.json
+            output/*.mp4
+            output/metadata.txt
+            
