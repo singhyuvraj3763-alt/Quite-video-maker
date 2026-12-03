@@ -18,10 +18,10 @@ CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip()
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
 SARVAM_API_KEY = os.environ.get("SARVAM_API_KEY", "").strip()
 
-VIDEO_TOPIC = os.environ.get("VIDEO_TOPIC", "Unknown Story of Ratan Tata").strip()
+VIDEO_TOPIC = os.environ.get("VIDEO_TOPIC", "How Amul company started").strip()
 VIDEO_LANGUAGE = os.environ.get("VIDEO_LANGUAGE", "Hindi").strip()
-VIDEO_FORMAT = os.environ.get("VIDEO_FORMAT", "16:9").strip()
-TARGET_DURATION = os.environ.get("TARGET_DURATION", "5 min").strip()
+VIDEO_FORMAT = os.environ.get("VIDEO_FORMAT", "9:16").strip()
+TARGET_DURATION = os.environ.get("TARGET_DURATION", "45 sec").strip()
 
 IS_SHORT = VIDEO_FORMAT == "9:16"
 OUTPUT_DIR = "output"
@@ -63,7 +63,7 @@ CONFIG = {
 
 
 # ==========================================
-# 2. SCRIPT GENERATION (GEMINI API)
+# 2. SCRIPT GENERATION (GEMINI MULTI-MODEL)
 # ==========================================
 def build_full_script_prompt(topic: str, language: str, is_short: bool) -> str:
     framing_note = (
@@ -112,9 +112,7 @@ def generate_script(topic: str, language: str, is_short: bool) -> dict:
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is missing in GitHub Secrets.")
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
     prompt = build_full_script_prompt(topic, language, is_short)
-
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -123,11 +121,30 @@ def generate_script(topic: str, language: str, is_short: bool) -> dict:
         },
     }
 
-    resp = requests.post(url, json=payload, timeout=120)
-    resp.raise_for_status()
-    raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip())
-    return json.loads(cleaned)
+    endpoints = [
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-8b:generateContent",
+        "https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent",
+    ]
+
+    last_error = None
+    for base_url in endpoints:
+        try:
+            resp = requests.post(f"{base_url}?key={GEMINI_API_KEY}", json=payload, timeout=120)
+            if resp.status_code == 404:
+                print(f"[WARN] 404 on {base_url}, trying next model...")
+                continue
+            resp.raise_for_status()
+            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip())
+            return json.loads(cleaned)
+        except Exception as e:
+            last_error = e
+            print(f"[WARN] Gemini endpoint failed ({base_url}): {e}")
+
+    raise RuntimeError(f"All Gemini endpoints failed. Last error: {last_error}")
+
 
 # ==========================================
 # 3. VOICEOVER (SARVAM AI + EDGE-TTS FALLBACK)
@@ -221,8 +238,6 @@ def get_audio_duration(audio_path: str) -> float:
     ]
     out = subprocess.check_output(cmd).decode().strip()
     return max(float(out), 2.0)
-
-
 # ==========================================
 # 4. IMAGE GENERATION (CLOUDFLARE WORKERS AI)
 # ==========================================
@@ -395,4 +410,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
