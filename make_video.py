@@ -20,8 +20,8 @@ SARVAM_API_KEY = os.environ.get("SARVAM_API_KEY", "").strip()
 
 VIDEO_TOPIC = os.environ.get("VIDEO_TOPIC", "How Amul company started").strip()
 VIDEO_LANGUAGE = os.environ.get("VIDEO_LANGUAGE", "Hindi").strip()
-VIDEO_FORMAT = os.environ.get("VIDEO_FORMAT", "9:16").strip()
-TARGET_DURATION = os.environ.get("TARGET_DURATION", "45 sec").strip()
+VIDEO_FORMAT = os.environ.get("VIDEO_FORMAT", "16:9").strip()
+TARGET_DURATION = os.environ.get("TARGET_DURATION", "5 min").strip()
 
 IS_SHORT = VIDEO_FORMAT == "9:16"
 OUTPUT_DIR = "output"
@@ -63,7 +63,7 @@ CONFIG = {
 
 
 # ==========================================
-# 2. SCRIPT GENERATION (GEMINI MULTI-MODEL)
+# 2. SCRIPT GENERATION (GEMINI FLASH-LITE / FLASH)
 # ==========================================
 def build_full_script_prompt(topic: str, language: str, is_short: bool) -> str:
     framing_note = (
@@ -121,29 +121,38 @@ def generate_script(topic: str, language: str, is_short: bool) -> dict:
         },
     }
 
-    endpoints = [
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent",
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-8b:generateContent",
-        "https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent",
+    # Prioritizing free-tier Flash-Lite and Flash models first
+    models = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
     ]
+    api_versions = ["v1beta", "v1"]
 
     last_error = None
-    for base_url in endpoints:
-        try:
-            resp = requests.post(f"{base_url}?key={GEMINI_API_KEY}", json=payload, timeout=120)
-            if resp.status_code == 404:
-                print(f"[WARN] 404 on {base_url}, trying next model...")
-                continue
-            resp.raise_for_status()
-            raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip())
-            return json.loads(cleaned)
-        except Exception as e:
-            last_error = e
-            print(f"[WARN] Gemini endpoint failed ({base_url}): {e}")
+    for version in api_versions:
+        for model in models:
+            url = f"https://generativelanguage.googleapis.com/{version}/models/{model}:generateContent?key={GEMINI_API_KEY}"
+            try:
+                resp = requests.post(url, json=payload, timeout=120)
+                if resp.status_code in (400, 404):
+                    print(f"[WARN] {version}/{model} returned {resp.status_code}, trying next...")
+                    continue
+                if resp.status_code == 429:
+                    print(f"[WARN] Rate limited (429) on {version}/{model}, waiting briefly...")
+                    time.sleep(5)
+                    continue
+                resp.raise_for_status()
+                raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip())
+                print(f"[INFO] Script generated using {version}/{model}")
+                return json.loads(cleaned)
+            except Exception as e:
+                last_error = e
+                print(f"[WARN] Failed with {version}/{model}: {e}")
 
-    raise RuntimeError(f"All Gemini endpoints failed. Last error: {last_error}")
+    raise RuntimeError(f"All Gemini Flash-Lite / Flash endpoints failed. Last error: {last_error}")
 
 
 # ==========================================
@@ -238,6 +247,7 @@ def get_audio_duration(audio_path: str) -> float:
     ]
     out = subprocess.check_output(cmd).decode().strip()
     return max(float(out), 2.0)
+
 # ==========================================
 # 4. IMAGE GENERATION (CLOUDFLARE WORKERS AI)
 # ==========================================
@@ -410,3 +420,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+                    
