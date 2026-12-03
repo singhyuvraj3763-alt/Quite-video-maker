@@ -18,11 +18,24 @@ on:
       video_format:
         description: 'Video Aspect Ratio'
         required: true
-        default: '9:16'
+        default: '16:9'
         type: choice
         options:
-          - '9:16'
           - '16:9'
+          - '9:16'
+      duration_option:
+        description: 'How Long Video or Short You Want'
+        required: true
+        default: '5 min'
+        type: choice
+        options:
+          - '30 sec'
+          - '45 sec'
+          - '60 sec'
+          - '3 min'
+          - '5 min'
+          - '10 min'
+          - '15 min'
 
 jobs:
   build-video:
@@ -49,11 +62,13 @@ jobs:
       - name: Generate Video
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
           VIDEO_TOPIC: ${{ github.event.inputs.topic }}
           VIDEO_LANGUAGE: ${{ github.event.inputs.language }}
           VIDEO_FORMAT: ${{ github.event.inputs.video_format }}
+          TARGET_DURATION: ${{ github.event.inputs.duration_option }}
         run: |
           python make_video.py
 
