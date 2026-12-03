@@ -14,12 +14,14 @@ import requests
 # 1. CONFIGURATION & ENVIRONMENT VARIABLES
 # ==========================================
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip()
+CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
 SARVAM_API_KEY = os.environ.get("SARVAM_API_KEY", "").strip()
 
 VIDEO_TOPIC = os.environ.get("VIDEO_TOPIC", "Unknown Story of Ratan Tata").strip()
 VIDEO_LANGUAGE = os.environ.get("VIDEO_LANGUAGE", "Hindi").strip()
-VIDEO_FORMAT = os.environ.get("VIDEO_FORMAT", "9:16").strip()
+VIDEO_FORMAT = os.environ.get("VIDEO_FORMAT", "16:9").strip()
+TARGET_DURATION = os.environ.get("TARGET_DURATION", "5 min").strip()
 
 IS_SHORT = VIDEO_FORMAT == "9:16"
 OUTPUT_DIR = "output"
@@ -28,13 +30,32 @@ WORK_DIR = "work"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(WORK_DIR, exist_ok=True)
 
+
+def get_length_settings(duration_label: str, is_short: bool) -> dict:
+    presets = {
+        "30 sec": {"label": "30 seconds", "words": 70, "scenes": 4},
+        "45 sec": {"label": "45 seconds", "words": 105, "scenes": 5},
+        "60 sec": {"label": "60 seconds", "words": 140, "scenes": 6},
+        "3 min":  {"label": "3 minutes", "words": 400, "scenes": 10},
+        "5 min":  {"label": "5 minutes", "words": 680, "scenes": 14},
+        "10 min": {"label": "10 minutes", "words": 1350, "scenes": 22},
+        "15 min": {"label": "15 minutes", "words": 2000, "scenes": 30},
+    }
+    if duration_label in presets:
+        return presets[duration_label]
+    return {"label": "50 seconds", "words": 120, "scenes": 6} if is_short else {"label": "5 minutes", "words": 680, "scenes": 14}
+
+
+LENGTH_CFG = get_length_settings(TARGET_DURATION, IS_SHORT)
+
 CONFIG = {
     "width": 1080 if IS_SHORT else 1920,
     "height": 1920 if IS_SHORT else 1080,
     "img_width": 576 if IS_SHORT else 1024,
     "img_height": 1024 if IS_SHORT else 576,
-    "target_scenes": 6 if IS_SHORT else 14,
-    "target_duration": "45 to 55 seconds" if IS_SHORT else "4 to 5 minutes",
+    "target_scenes": LENGTH_CFG["scenes"],
+    "target_words": LENGTH_CFG["words"],
+    "target_duration": LENGTH_CFG["label"],
     "font_size": 54 if IS_SHORT else 42,
     "margin_v": 420 if IS_SHORT else 90,
     "fps": 30,
@@ -45,72 +66,41 @@ CONFIG = {
 # 2. SCRIPT GENERATION (GEMINI API)
 # ==========================================
 def build_full_script_prompt(topic: str, language: str, is_short: bool) -> str:
-    if is_short:
-        return f"""
-You are an expert viral YouTube Shorts documentary scriptwriter in the calm, gripping style of '@TheQuietStoryHQ'.
-Write a complete, single-part YouTube Short script on the topic: "{topic}".
-Language for narration and on-screen text: {language}.
-
-STRICT FORMAT RULES FOR 9:16 SHORT:
-1. Total spoken duration must be {CONFIG['target_duration']} (approximately 110 to 135 spoken words total).
-2. Divide the script into EXACTLY {CONFIG['target_scenes']} scenes.
-3. Scene 1 MUST start with a 2-second scroll-stopping curiosity hook or myth-busting revelation—no greetings or intros.
-4. Keep sentences crisp, calm, and high-retention.
-5. End Scene {CONFIG['target_scenes']} with a surprising final twist or thought-provoking question for comments.
-6. For EVERY scene, provide:
-   - "scene_number": integer (1 to {CONFIG['target_scenes']})
-   - "narration": exact spoken voiceover text in {language}
-   - "subtitle_text": short, punchy 4-to-7 word highlight caption in {language}
-   - "image_type": "real" or "ai"
-   - "search_query": short English Wikimedia search query if image_type is "real", else ""
-   - "image_prompt": detailed English visual prompt for vertical 9:16 framing (cinematic documentary lighting, photorealistic, no text or watermarks)
-
-Return ONLY valid JSON matching this exact schema:
-{{
-  "title": "Catchy YouTube Shorts title with 1 emoji and #shorts",
-  "description": "2-line engaging description + question for viewers + relevant hashtags",
-  "scenes": [
-    {{
-      "scene_number": 1,
-      "narration": "...",
-      "subtitle_text": "...",
-      "image_type": "real",
-      "search_query": "Ratan Tata",
-      "image_prompt": "..."
-    }}
-  ]
-}}
-""".strip()
+    framing_note = (
+        "vertical 9:16 portrait framing, centered subject, safe top/bottom margins"
+        if is_short
+        else "wide 16:9 widescreen documentary framing"
+    )
+    format_rule = (
+        f"Start Scene 1 with a 2-second curiosity hook or myth-busting line, keep pacing crisp, and end Scene {CONFIG['target_scenes']} with a strong closing line or comment question."
+        if is_short
+        else f"Structure across {CONFIG['target_scenes']} scenes covering Hook, Origin, Turning Point, Hidden Details, and Legacy in a calm, authoritative documentary voice."
+    )
 
     return f"""
 You are an expert documentary scriptwriter in the calm, deeply researched style of '@TheQuietStoryHQ'.
-Write a complete, full-length YouTube documentary script on the topic: "{topic}".
+Write a complete, single-part script on the topic: "{topic}".
 Language for narration and on-screen text: {language}.
 
-STRICT FORMAT RULES FOR 16:9 LONG VIDEO:
-1. Total spoken duration must be {CONFIG['target_duration']} (approximately 600 to 720 spoken words total).
-2. Divide the script into EXACTLY {CONFIG['target_scenes']} scenes covering Hook, Origin, Turning Point, Hidden Facts, and Legacy.
-3. Scene 1 must open with a strong curiosity hook in the first 10 seconds before transitioning into the full story.
-4. Maintain a calm, authoritative, storytelling tone throughout.
-5. For EVERY scene, provide:
+STRICT LENGTH & STRUCTURE RULES:
+1. Target spoken duration: {CONFIG['target_duration']} (approximately {CONFIG['target_words']} spoken words total).
+2. Divide the script into EXACTLY {CONFIG['target_scenes']} scenes.
+3. {format_rule}
+4. For EVERY scene, provide:
    - "scene_number": integer (1 to {CONFIG['target_scenes']})
    - "narration": exact spoken voiceover text in {language}
-   - "subtitle_text": concise key takeaway line in {language}
-   - "image_type": "real" or "ai"
-   - "search_query": short English Wikimedia search query if image_type is "real", else ""
-   - "image_prompt": detailed English visual prompt for wide 16:9 widescreen framing (cinematic documentary lighting, photorealistic, no text or watermarks)
+   - "subtitle_text": short, clear on-screen caption in {language}
+   - "image_prompt": detailed English visual prompt for {framing_note} (cinematic documentary lighting, photorealistic, no text or watermarks)
 
 Return ONLY valid JSON matching this exact schema:
 {{
-  "title": "Compelling documentary YouTube title",
-  "description": "Detailed SEO-friendly video summary + relevant hashtags",
+  "title": "Engaging YouTube title",
+  "description": "Clear video summary + relevant hashtags",
   "scenes": [
     {{
       "scene_number": 1,
       "narration": "...",
       "subtitle_text": "...",
-      "image_type": "real",
-      "search_query": "Ratan Tata",
       "image_prompt": "..."
     }}
   ]
@@ -133,12 +123,11 @@ def generate_script(topic: str, language: str, is_short: bool) -> dict:
         },
     }
 
-    resp = requests.post(url, json=payload, timeout=90)
+    resp = requests.post(url, json=payload, timeout=120)
     resp.raise_for_status()
     raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip())
     return json.loads(cleaned)
-
 
 # ==========================================
 # 3. VOICEOVER (SARVAM AI + EDGE-TTS FALLBACK)
@@ -232,85 +221,54 @@ def get_audio_duration(audio_path: str) -> float:
     ]
     out = subprocess.check_output(cmd).decode().strip()
     return max(float(out), 2.0)
+
+
 # ==========================================
-# 4. VISUALS (WIKIMEDIA REAL + HUGGING FACE AI)
+# 4. IMAGE GENERATION (CLOUDFLARE WORKERS AI)
 # ==========================================
-def fetch_wikimedia_image(query: str, save_path: str) -> bool:
-    if not query:
+def generate_cloudflare_image(prompt: str, save_path: str) -> bool:
+    if not CF_ACCOUNT_ID or not CF_API_TOKEN:
         return False
-    url = "https://commons.wikimedia.org/w/api.php"
-    headers = {"User-Agent": "QuiteVideoMaker/1.0 (github-actions)"}
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": f"filetype:bitmap {query}",
-        "gsrnamespace": 6,
-        "gsrlimit": 5,
-        "prop": "imageinfo",
-        "iiprop": "url|size",
+
+    model = "@cf/black-forest-labs/flux-1-schnell"
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{model}"
+    headers = {
+        "Authorization": f"Bearer {CF_API_TOKEN}",
+        "Content-Type": "application/json",
     }
-    try:
-        resp = requests.get(url, headers=headers, params=params, timeout=20)
-        if resp.status_code != 200:
-            return False
-        pages = resp.json().get("query", {}).get("pages", {})
-        for page in pages.values():
-            info = page.get("imageinfo", [{}])[0]
-            img_url = info.get("url", "")
-            width = info.get("width", 0)
-            height = info.get("height", 0)
-            if img_url and width >= 600 and height >= 400 and not img_url.lower().endswith(".svg"):
-                img_resp = requests.get(img_url, headers=headers, timeout=20)
-                if img_resp.status_code == 200:
-                    with open(save_path, "wb") as f:
-                        f.write(img_resp.content)
-                    return True
-    except Exception as e:
-        print(f"[WARN] Wikimedia search failed for '{query}': {e}")
-    return False
-
-
-def generate_hf_image(prompt: str, save_path: str) -> bool:
-    if not HF_TOKEN:
-        return False
-    model_url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
-    headers = {"Authorization": f"Bearer {HF_TOKEN}"}
     payload = {
-        "inputs": prompt,
-        "parameters": {
-            "width": CONFIG["img_width"],
-            "height": CONFIG["img_height"],
-        },
+        "prompt": prompt,
+        "width": CONFIG["img_width"],
+        "height": CONFIG["img_height"],
     }
+
     for attempt in range(3):
         try:
-            resp = requests.post(model_url, headers=headers, json=payload, timeout=90)
+            resp = requests.post(url, headers=headers, json=payload, timeout=90)
             if resp.status_code == 200:
-                with open(save_path, "wb") as f:
-                    f.write(resp.content)
-                return True
-            print(f"[WARN] HF attempt {attempt + 1} status {resp.status_code}: {resp.text[:120]}")
+                content_type = resp.headers.get("Content-Type", "")
+                if "image" in content_type:
+                    with open(save_path, "wb") as f:
+                        f.write(resp.content)
+                    return True
+                data = resp.json()
+                b64_img = data.get("result", {}).get("image")
+                if b64_img:
+                    with open(save_path, "wb") as f:
+                        f.write(base64.b64decode(b64_img))
+                    return True
+            print(f"[WARN] Cloudflare AI attempt {attempt + 1} status {resp.status_code}: {resp.text[:140]}")
             time.sleep(5)
         except Exception as e:
-            print(f"[WARN] HF error: {e}")
+            print(f"[WARN] Cloudflare AI error: {e}")
             time.sleep(5)
     return False
 
 
-def prepare_canvas_image(raw_img: str, framed_img: str, is_real_photo: bool):
+def prepare_canvas_image(raw_img: str, framed_img: str):
     w, h = CONFIG["width"], CONFIG["height"]
-    if is_real_photo:
-        fc = (
-            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},boxblur=25:5[bg];"
-            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2"
-        )
-        cmd = ["ffmpeg", "-y", "-i", raw_img, "-filter_complex", fc, "-frames:v", "1", framed_img]
-    else:
-        vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
-        cmd = ["ffmpeg", "-y", "-i", raw_img, "-vf", vf, "-frames:v", "1", framed_img]
+    vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    cmd = ["ffmpeg", "-y", "-i", raw_img, "-vf", vf, "-frames:v", "1", framed_img]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -388,7 +346,7 @@ def render_scene_clip(framed_img: str, audio_path: str, subtitle_text: str, outp
 # 6. MAIN PIPELINE
 # ==========================================
 def main():
-    print(f"Generating {VIDEO_FORMAT} {VIDEO_LANGUAGE} script for: {VIDEO_TOPIC}")
+    print(f"Generating {VIDEO_FORMAT} ({TARGET_DURATION}) {VIDEO_LANGUAGE} script for: {VIDEO_TOPIC}")
     script_data = generate_script(VIDEO_TOPIC, VIDEO_LANGUAGE, IS_SHORT)
 
     meta_path = os.path.join(OUTPUT_DIR, "metadata.txt")
@@ -408,17 +366,9 @@ def main():
 
         generate_voiceover(scene["narration"], audio_path, VIDEO_LANGUAGE)
 
-        got_real = False
-        got_image = False
-        if scene.get("image_type") == "real" and scene.get("search_query"):
-            got_real = fetch_wikimedia_image(scene["search_query"], raw_img)
-            got_image = got_real
-
-        if not got_image:
-            got_image = generate_hf_image(scene.get("image_prompt", VIDEO_TOPIC), raw_img)
-
+        got_image = generate_cloudflare_image(scene.get("image_prompt", VIDEO_TOPIC), raw_img)
         if got_image:
-            prepare_canvas_image(raw_img, framed_img, is_real_photo=got_real)
+            prepare_canvas_image(raw_img, framed_img)
         else:
             create_fallback_image(framed_img)
 
@@ -431,7 +381,8 @@ def main():
             f.write(f"file '{os.path.abspath(clip)}'\n")
 
     safe_slug = re.sub(r"[^a-zA-Z0-9]+", "_", VIDEO_TOPIC).strip("_")[:40]
-    final_mp4 = os.path.join(OUTPUT_DIR, f"{safe_slug}_{VIDEO_FORMAT.replace(':', 'x')}.mp4")
+    dur_slug = re.sub(r"\s+", "", TARGET_DURATION)
+    final_mp4 = os.path.join(OUTPUT_DIR, f"{safe_slug}_{VIDEO_FORMAT.replace(':', 'x')}_{dur_slug}.mp4")
 
     subprocess.run(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_file, "-c", "copy", final_mp4],
@@ -444,4 +395,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-          
+    
