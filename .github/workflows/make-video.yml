@@ -82,14 +82,22 @@ jobs:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: python video.py
+        run: |
+          if [ -f "video.py" ]; then
+            python video.py
+          elif [ -f "Quite-video-maker/video.py" ]; then
+            cd Quite-video-maker && python video.py
+          else
+            find . -maxdepth 3 -name "video.py" -ls
+            exit 1
+          fi
 
       - name: Commit workspace files (Plan Stage)
         if: github.event.inputs.stage == 'plan'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add workspace/
+          git add workspace/ Quite-video-maker/workspace/ 2>/dev/null || true
           if ! git diff --staged --quiet; then
             git commit -m "Generate story script and image prompts"
             git push
@@ -100,5 +108,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: final-video
-          path: output/final_video.mp4
-          
+          path: |
+            output/final_video.mp4
+            Quite-video-maker/output/final_video.mp4
+            
