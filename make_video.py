@@ -2,7 +2,7 @@
 """
 Automated YouTube video pipeline for GitHub Actions.
 
-Gemini (script JSON) -> Cloudflare Workers AI (images) -> Sarvam / edge-tts / gTTS (voice)
+Gemini (script JSON) -> assets/ or Cloudflare Workers AI (images) -> Sarvam / edge-tts / gTTS (voice)
 -> FFmpeg (Ken Burns + captions + audio mix) -> YouTube Data API v3 upload.
 
 Every stage has retries and fallbacks so one flaky API never kills the run.
@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import glob
-import hashlib
 import io
 import json
 import math
@@ -27,9 +26,8 @@ import textwrap
 import time
 import traceback
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 
 import requests
 from PIL import Image, ImageOps, ImageStat
@@ -39,9 +37,10 @@ from PIL import Image, ImageOps, ImageStat
 # --------------------------------------------------------------------------- #
 FPS = 30
 TAIL_PAUSE = 0.35          # seconds of silence after each scene's narration
-WORK_SCALE = 1.5           # working image size = target * this (for smooth zoompan)
+WORK_SCALE = 1.15          # smooth zoompan at 1.12x max zoom with faster rendering
 ROOT = Path(__file__).resolve().parent
 OUT_DIR = ROOT / "output"
+ASSETS_DIR = ROOT / "assets"
 
 DEFAULT_GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
 
@@ -92,7 +91,7 @@ TOTAL_WORDS = max(20, round(DURATION / 60 * WPM))
 N_SCENES = max(1, min(60, round(DURATION / 12.5)))
 WORDS_PER_SCENE = max(8, round(TOTAL_WORDS / N_SCENES))
 
-WORK = Path(tempfile.mkdtemp(prefix="vid"))  # safe chars only -> no ffmpeg path escaping issues
+WORK = Path(tempfile.mkdtemp(prefix="vid"))
 
 
 # --------------------------------------------------------------------------- #
@@ -129,7 +128,6 @@ _MD = re.compile(r"[*_#`~^|<>\[\]{}\\=+]")
 
 
 def clean_text(t) -> str:
-    """Strip emojis, markdown and odd symbols; keeps Latin, Devanagari and punctuation."""
     t = str(t or "")
     t = _URL.sub(" ", t)
     t = (t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
@@ -186,6 +184,8 @@ Rules:
 - Be factually careful. Do not invent statistics, quotes or dates. Prefer well-established facts.
 - Narration is plain spoken text only: no emojis, no markdown, no stage directions, no scene labels, no URLs.
 - image_prompt must describe a single clear image (subject, setting, mood). Never ask for text, captions, logos or watermarks in the image.
+- REAL PEOPLE: never describe the face, portrait, likeness, or appearance of any real person (including historical figures and business leaders). Show them through settings, objects, documents, buildings, products, or archival-style items instead.
+- Do not describe any image as a solid colour, blank, or plain background.
 {note}""".strip()
 
 
@@ -196,7 +196,7 @@ def parse_json_text(text: str) -> dict:
     s, e = t.find("{"), t.rfind("}")
     if s >= 0 and e > s:
         t = t[s:e + 1]
-    t = re.sub(r",\s*([}\]])", r"\1", t)  # trailing commas
+    t = re.sub(r",\s*([}\]])", r"\1", t)
     return json.loads(t, strict=False)
 
 
@@ -241,13 +241,9 @@ def classify_error(e: Exception) -> str:
     msg = str(e).upper()
     if code in (429, 500, 502, 503, 504) or any(x in msg for x in ("RESOURCE_EXHAUSTED", "UNAVAILABLE", "OVERLOADED", "DEADLINE", "TIMEOUT")):
         return "retry"
-    if isinstance(e, (ValueError, json_decode_error())):
+    if isinstance(e, (ValueError, json.JSONDecodeError)):
         return "retry"
-    return "skip"  # 404 / 400 / permission etc -> next model
-
-
-def json_decode_error():
-    return json.JSONDecodeError
+    return "skip"
 
 
 def discover_models(client, already: set) -> list:
@@ -331,6 +327,7 @@ def generate_plan() -> dict:
                 f"about {TOTAL_WORDS} words ({WORDS_PER_SCENE} per scene).")
     return plan
 
+
 # --------------------------------------------------------------------------- #
 # 2. Images
 # --------------------------------------------------------------------------- #
@@ -348,99 +345,102 @@ def decode_valid_image(data: bytes):
         return None
     if min(im.size) < 256:
         return None
-    if max(ImageStat.Stat(im.resize((64, 64))).stddev) < 6:  # blank / solid colour
+    if max(ImageStat.Stat(im.resize((64, 64))).stddev) < 12:
         return None
     return im
+
+
+def _extract_cf_bytes(resp: requests.Response) -> bytes:
+    ctype = (resp.headers.get("content-type") or "").lower()
+    if "json" in ctype:
+        body = resp.json() or {}
+        res = body.get("result")
+        if isinstance(res, dict):
+            for key in ("image", "b64_json"):
+                val = res.get(key)
+                if isinstance(val, str) and val.strip():
+                    return base64.b64decode(val)
+            for list_key in ("images", "data"):
+                arr = res.get(list_key)
+                if isinstance(arr, list) and arr:
+                    first = arr[0]
+                    if isinstance(first, str) and first.strip():
+                        return base64.b64decode(first)
+                    if isinstance(first, dict):
+                        for key in ("image", "b64_json"):
+                            val = first.get(key)
+                            if isinstance(val, str) and val.strip():
+                                return base64.b64decode(val)
+        return b""
+    return resp.content
 
 
 def cloudflare_image(prompt: str):
     global _cf_disabled
     acct, tok = env("CLOUDFLARE_ACCOUNT_ID"), env("CLOUDFLARE_API_TOKEN")
     if _cf_disabled or not acct or not tok:
+        log("   Cloudflare skipped: CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN is missing")
         return None
     flux = "@cf/black-forest-labs/flux-1-schnell"
     sdxl = "@cf/stabilityai/stable-diffusion-xl-base-1.0"
     p = prompt[:1900]
     variants = [
-        (flux, {"prompt": p, "steps": 6, "width": CF_W, "height": CF_H}),
-        (flux, {"prompt": p, "steps": 6}),
+        (flux, {"prompt": p, "steps": 4}),
         (sdxl, {"prompt": p, "width": CF_W, "height": CF_H, "num_steps": 20}),
     ]
     for model, payload in variants:
-        payload = dict(payload, seed=random.randint(1, 2**31 - 1))
+        req_payload = dict(payload, seed=random.randint(1, 2**31 - 1))
         url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{model}"
         for attempt in range(1, 4):
             try:
-                r = requests.post(url, headers={"Authorization": f"Bearer {tok}"}, json=payload, timeout=150)
+                r = requests.post(url, headers={"Authorization": f"Bearer {tok}"}, json=req_payload, timeout=150)
                 if r.status_code in (401, 403):
-                    log(f"   Cloudflare auth error {r.status_code}: {r.text[:200]} -> disabling Cloudflare")
+                    log(f"   Cloudflare auth error {r.status_code}: {r.text[:250]} -> disabling Cloudflare")
                     _cf_disabled = True
                     return None
                 if r.status_code in (429, 500, 502, 503, 504):
-                    log(f"   Cloudflare {model} HTTP {r.status_code}")
+                    log(f"   Cloudflare {model} HTTP {r.status_code}: {r.text[:200]}")
                     if attempt < 3:
                         backoff_sleep(attempt)
                     continue
                 if r.status_code != 200:
-                    log(f"   Cloudflare {model} HTTP {r.status_code}: {r.text[:200]} -> next variant")
+                    log(f"   Cloudflare {model} HTTP {r.status_code}: {r.text[:250]} -> next variant")
                     break
-                if "json" in r.headers.get("content-type", ""):
-                    res = (r.json() or {}).get("result") or {}
-                    b64 = res.get("image") if isinstance(res, dict) else None
-                    data = base64.b64decode(b64) if b64 else b""
-                else:
-                    data = r.content
+                data = _extract_cf_bytes(r)
                 im = decode_valid_image(data)
                 if im:
                     return im
-                log(f"   Cloudflare {model} returned an invalid/blank image (attempt {attempt})")
-                payload["seed"] = random.randint(1, 2**31 - 1)
+                log(f"   Cloudflare {model} returned blank/invalid image (attempt {attempt}/3)")
+                req_payload["seed"] = random.randint(1, 2**31 - 1)
             except Exception as e:  # noqa: BLE001
-                log(f"   Cloudflare error: {str(e)[:200]}")
+                log(f"   Cloudflare {model} error: {str(e)[:250]}")
                 if attempt < 3:
                     backoff_sleep(attempt)
     return None
 
 
-def pollinations_image(prompt: str):
-    for attempt in range(1, 3):
-        try:
-            url = f"https://image.pollinations.ai/prompt/{quote(prompt[:700])}"
-            r = requests.get(url, params={"width": CF_W, "height": CF_H, "nologo": "true", "model": "flux",
-                                          "seed": random.randint(1, 10**6)}, timeout=120)
-            if r.status_code == 200:
-                im = decode_valid_image(r.content)
-                if im:
-                    return im
-            log(f"   Pollinations HTTP {r.status_code}")
-        except Exception as e:  # noqa: BLE001
-            log(f"   Pollinations error: {str(e)[:200]}")
-        if attempt < 2:
-            backoff_sleep(attempt, base=4)
+def asset_image(idx: int):
+    for ext in ("jpg", "jpeg", "png", "webp"):
+        p = ASSETS_DIR / f"scene_{idx + 1:03d}.{ext}"
+        if p.exists():
+            try:
+                im = Image.open(p)
+                im.load()
+                log(f"   using your photo: {p.name}")
+                return im.convert("RGB")
+            except Exception as e:  # noqa: BLE001
+                log(f"   could not read {p.name}: {str(e)[:150]}")
     return None
 
 
-def gradient_image(seed_text: str) -> Image.Image:
-    rnd = random.Random(int(hashlib.md5(seed_text.encode("utf-8")).hexdigest(), 16))
-    palettes = [((10, 14, 30), (80, 100, 150)), ((28, 14, 10), (160, 110, 60)), ((8, 24, 24), (70, 140, 130)),
-                ((24, 10, 30), (130, 80, 150)), ((18, 18, 18), (120, 120, 130))]
-    c1, c2 = rnd.choice(palettes)
-    v = Image.linear_gradient("L").resize((CF_W, CF_H))
-    hgrad = Image.linear_gradient("L").rotate(90).resize((CF_W, CF_H))
-    mix = Image.blend(v, hgrad, rnd.uniform(0.2, 0.8))
-    if rnd.random() < 0.5:
-        mix = ImageOps.mirror(mix)
-    return ImageOps.colorize(mix, black=c1, white=c2)
-
-
 def get_scene_image(prompt: str, idx: int) -> Image.Image:
-    full = f"{prompt}, {VISUAL_STYLE}"
-    im = cloudflare_image(full)
+    im = asset_image(idx)
+    if im is not None:
+        return im
+    im = cloudflare_image(f"{prompt}, {VISUAL_STYLE}")
     if im is None:
-        log("   Cloudflare failed, using procedural gradient background")
-        im = gradient_image(f"{TOPIC}-{idx}")
+        raise RuntimeError("no valid image from Cloudflare (see Cloudflare lines above)")
     return im
-
 
 def save_work_image(im: Image.Image, path: Path) -> None:
     im = ImageOps.fit(im.convert("RGB"), (WORK_W, WORK_H), Image.Resampling.LANCZOS, centering=(0.5, 0.5))
@@ -567,7 +567,6 @@ def tts_gtts(text: str, out_wav: Path, stem: str) -> bool:
 
 
 def synthesize(text: str, idx: int) -> tuple[Path, float]:
-    """Returns (wav path, speech duration). Never fails: last resort is silence."""
     stem = f"scene_{idx:03d}"
     out = WORK / f"{stem}_raw.wav"
     engines = []
@@ -754,6 +753,7 @@ def mux_final(video: Path, voice: Path, total: float, out: Path) -> None:
             log(f"mux attempt failed: {str(e)[-400:]}")
     raise RuntimeError(f"Final mux failed: {last}")
 
+
 # --------------------------------------------------------------------------- #
 # 5. YouTube upload
 # --------------------------------------------------------------------------- #
@@ -862,7 +862,7 @@ def main() -> int:
     scenes = plan["scenes"]
     font = prepare_font()
 
-    clips, voices, total = [], [], 0.0
+    clips, voices, skipped, total = [], [], [], 0.0
     for i, sc in enumerate(scenes):
         log(f"\n=== Scene {i + 1}/{len(scenes)} ===")
         try:
@@ -884,10 +884,14 @@ def main() -> int:
             total += scene_dur
             time.sleep(0.5)
         except Exception as e:  # noqa: BLE001
-            log(f"Scene {i + 1} skipped due to error: {str(e)[-500:]}")
+            log(f"Scene {i + 1} FAILED: {str(e)[-500:]}")
+            skipped.append(i + 1)
 
-    if not clips:
-        log("ERROR: no scenes could be built.")
+    if skipped:
+        msg = f"Aborted: {len(skipped)}/{len(scenes)} scene(s) failed ({skipped}). Skipping YouTube upload."
+        log(f"ERROR: {msg}")
+        write_summary(["## Video build aborted (incomplete scenes)", "", f"- {msg}",
+                       "- Check the logs above for Cloudflare status codes, limits, or image errors."])
         return 1
 
     log("\n=== Assembling final video ===")
@@ -903,7 +907,7 @@ def main() -> int:
     video_all = WORK / "video_all.mp4"
     concat_videos(clips, video_all)
 
-    final = OUT_DIR / f"video_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.mp4"
+    final = OUT_DIR / f"video_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.mp4"
     mux_final(video_all, voice_norm, total, final)
     fdur = probe_duration(final)
     log(f"Final video: {final} ({final.stat().st_size / 1e6:.1f} MB, {fdur:.1f}s)")
@@ -915,7 +919,6 @@ def main() -> int:
     (OUT_DIR / "metadata.json").write_text(
         json.dumps({"title": title, "description": desc, "tags": tags, "topic": TOPIC}, ensure_ascii=False, indent=2),
         encoding="utf-8")
-
     if not (env("YOUTUBE_CLIENT_ID") and env("YOUTUBE_CLIENT_SECRET") and env("YOUTUBE_REFRESH_TOKEN")):
         write_summary(["## Video built (upload skipped)", "", "YouTube secrets are not set. Download the video from the "
                        "**generated-video** workflow artifact.", f"- Title: {title}"])
@@ -944,4 +947,3 @@ if __name__ == "__main__":
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     sys.exit(code)
-    
