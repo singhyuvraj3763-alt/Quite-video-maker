@@ -5,6 +5,7 @@ import json
 import math
 import subprocess
 from typing import List, Dict, Any
+from pydantic import BaseModel
 from google import genai
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
@@ -26,6 +27,34 @@ PROMPTS_TXT_PATH = os.path.join(WORKSPACE_DIR, "image_prompts.txt")
 SCENES_JSON_PATH = os.path.join(WORKSPACE_DIR, "scenes_data.json")
 SUBTITLES_SRT_PATH = os.path.join(WORKSPACE_DIR, "subtitles.srt")
 FINAL_VIDEO_PATH = os.path.join(OUTPUT_DIR, "final_video.mp4")
+
+
+# ==========================================
+# PYDANTIC SCHEMA FOR GUARANTEED VALID JSON
+# ==========================================
+class SceneItem(BaseModel):
+    scene_number: int
+    narration: str
+    image_prompt: str
+
+
+class VideoPlan(BaseModel):
+    title: str
+    description: str
+    tags: List[str]
+    scenes: List[SceneItem]
+
+
+def parse_json_safely(raw_text: str) -> Dict[str, Any]:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1:
+        cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned)
 
 
 # ==========================================
@@ -58,38 +87,31 @@ EXACT NUMBER OF SCENES: {num_scenes}
 
 STRICT RULES FOR "narration":
 1. Write ONLY natural, spoken voiceover lines in {language}.
-2. Do NOT include speaker names, scene numbers, stage directions, brackets, emojis, or markdown symbols (*, #, **, -) inside "narration".
-3. Keep pacing engaging and dramatic so every scene flows smoothly into the next.
+2. Do NOT use double quotation marks inside narration (use single quotes if needed).
+3. Do NOT include speaker names, scene numbers, stage directions, brackets, emojis, or markdown symbols (*, #, **, -) inside "narration".
+4. Keep pacing engaging and dramatic so every scene flows smoothly into the next.
 
 STRICT RULES FOR "image_prompt":
 1. Write every "image_prompt" in clear, descriptive English suitable for Google Flow image generation ({framing_note}).
 2. Describe concrete historical/visual subjects, environment, lighting, mood, and camera angle.
 3. End EVERY single "image_prompt" with: ", no text, no words, no letters, no watermarks"
-
-Return ONLY valid JSON matching this exact schema:
-{{
-  "title": "High-CTR YouTube Video Title",
-  "description": "Compelling YouTube description with 5-8 relevant hashtags",
-  "tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],
-  "scenes": [
-    {{
-      "scene_number": 1,
-      "narration": "Clean spoken narration for scene 1.",
-      "image_prompt": "Detailed visual prompt ending with , no text, no words, no letters, no watermarks"
-    }}
-  ]
-}}
 """
 
     client = genai.Client(api_key=api_key)
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
         contents=prompt,
-        config={"response_mime_type": "application/json"},
+        config={
+            "response_mime_type": "application/json",
+            "response_schema": VideoPlan,
+        },
     )
 
-    raw_text = response.text.strip()
-    data: Dict[str, Any] = json.loads(raw_text)
+    if getattr(response, "parsed", None) is not None:
+        data: Dict[str, Any] = response.parsed.model_dump()
+    else:
+        data = parse_json_safely(response.text)
+
     scenes: List[Dict[str, Any]] = data.get("scenes", [])
     if not scenes:
         raise ValueError("Gemini returned an empty scenes list.")
@@ -181,7 +203,6 @@ def generate_proportional_srt(total_duration: float) -> bool:
             cursor += scene_dur
             continue
 
-        # Split long scene narration into readable subtitle chunks (~65 chars max)
         words = text.split()
         chunks = []
         current = []
@@ -218,7 +239,6 @@ def get_sorted_scene_images() -> List[str]:
     for pat in patterns:
         matched.extend(glob.glob(os.path.join(SCENES_DIR, pat)))
 
-    # Deduplicate while preserving natural numeric order (01, 02, ... 10)
     unique_files = sorted(
         set(os.path.abspath(p) for p in matched),
         key=lambda p: [
@@ -290,10 +310,10 @@ def upload_to_youtube_if_enabled(video_path: str) -> None:
             "title": title,
             "description": description,
             "tags": tags,
-            "categoryId": "27",  # Education
+            "categoryId": "27",
         },
         "status": {
-            "privacyStatus": "private",  # Change to "public" or "unlisted" when ready
+            "privacyStatus": "private",
             "selfDeclaredMadeForKids": False,
         },
     }
@@ -323,7 +343,6 @@ def run_render_stage() -> None:
 
     expected_scenes = get_target_scene_count()
     if expected_scenes > len(uploaded_images):
-        # Pad missing tail scenes with the last uploaded image so rendering still succeeds
         last_img = uploaded_images[-1]
         scene_images = uploaded_images + [last_img] * (expected_scenes - len(uploaded_images))
         print(
