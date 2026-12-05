@@ -116,15 +116,16 @@ STRICT RULES FOR "image_prompt":
     if not scenes:
         raise ValueError("Gemini returned an empty scenes list.")
 
-    # 1. Save clean voiceover script for copy-pasting into TTS or voice recording
+    # 1. Save clean voiceover script
     clean_narrations = []
     for s in scenes:
         text = re.sub(r"[*#_`]", "", str(s.get("narration", ""))).strip()
         s["narration"] = text
         clean_narrations.append(text)
 
+    script_content = "\n\n".join(clean_narrations) + "\n"
     with open(SCRIPT_TXT_PATH, "w", encoding="utf-8") as f:
-        f.write("\n\n".join(clean_narrations) + "\n")
+        f.write(script_content)
 
     # 2. Save numbered Google Flow image prompts
     prompt_blocks = []
@@ -132,16 +133,20 @@ STRICT RULES FOR "image_prompt":
         img_p = str(s.get("image_prompt", "")).strip()
         prompt_blocks.append(f"=== SCENE {idx:02d} ===\n{img_p}\n")
 
+    prompts_content = "\n".join(prompt_blocks)
     with open(PROMPTS_TXT_PATH, "w", encoding="utf-8") as f:
-        f.write("\n".join(prompt_blocks))
+        f.write(prompts_content)
 
     # 3. Save structured JSON for Stage 2 subtitles & YouTube upload
     with open(SCENES_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
     print(f"[PLAN COMPLETE] Generated {len(scenes)} scenes.")
-    print(f" - Voiceover text saved to: {SCRIPT_TXT_PATH}")
-    print(f" - Google Flow prompts saved to: {PROMPTS_TXT_PATH}")
+    print("\n================ VOICEOVER SCRIPT (story_script.txt) ================")
+    print(script_content)
+    print("================ GOOGLE FLOW IMAGE PROMPTS (image_prompts.txt) ================")
+    print(prompts_content)
+    print("================================================================================")
 
 
 # ==========================================
@@ -479,4 +484,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-    
+        
