@@ -1,21 +1,104 @@
-Update my existing `.github/workflows/make-video.yml` for a two-stage GitHub Actions video workflow (`plan` and `render`) that runs `python video.py` on `ubuntu-latest`.
+name: Two-Stage Video Maker
 
-Requirements:
-1. Trigger via `workflow_dispatch` with these inputs:
-   - `stage`: choice (`plan`, `render`), default `plan`
-   - `topic`: string, default `The Untold Inside Drama of the 1947 Partition (Part 1)`
-   - `details`: string, default `16:9 documentary, focus on Cyril Radcliffe's 36-day deadline and closed-door clashes before August 15`
-   - `language`: choice (`English`, `Hindi`), default `English`
-   - `num_scenes`: string, default `16`
-   - `aspect_ratio`: choice (`16:9`, `9:16`), default `16:9`
-   - `upload_to_youtube`: boolean, default `false`
-2. Set `permissions: contents: write` at the workflow or job level so `plan` mode can push generated files back to the repository.
-3. Steps:
-   - Checkout repository (`actions/checkout@v4`) with `fetch-depth: 0` if needed for clean commits.
-   - Set up Python (`actions/setup-python@v5`, version `3.11`) with pip cache.
-   - Install `ffmpeg` (and `fonts-noto-core` / `fonts-noto-cjk` or Devanagari fonts if needed for burned subtitles) via `apt-get`, and install `pip install -r requirements.txt`.
-   - Run `python video.py` passing `STAGE`, `TOPIC`, `DETAILS`, `LANGUAGE`, `NUM_SCENES`, `ASPECT_RATIO`, and `UPLOAD_TO_YOUTUBE` from `github.event.inputs`, plus secrets `GEMINI_API_KEY`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, and `YOUTUBE_REFRESH_TOKEN`.
-   - When `stage == 'plan'`, stage `workspace/`, commit if there are changes (`git diff --staged --quiet` check so empty runs don't fail), and `git push` back to the branch.
-   - When `stage == 'render'`, upload `output/final_video.mp4` as a workflow artifact (`actions/upload-artifact@v4`).
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "plan = script & prompts | render = edit your media"
+        required: true
+        default: "plan"
+        type: choice
+        options:
+          - "plan"
+          - "render"
+      topic:
+        description: "Video Topic"
+        required: false
+        default: "The Untold Inside Drama of the 1947 Partition (Part 1)"
+      details:
+        description: "Details / Angle"
+        required: false
+        default: "16:9 documentary, focus on Cyril Radcliffe's 36-day deadline and closed-door clashes before August 15"
+      language:
+        description: "Script Language"
+        required: true
+        default: "English"
+        type: choice
+        options:
+          - "English"
+          - "Hindi"
+      num_scenes:
+        description: "Number of Scenes"
+        required: true
+        default: "16"
+      aspect_ratio:
+        description: "Aspect Ratio"
+        required: true
+        default: "16:9"
+        type: choice
+        options:
+          - "16:9"
+          - "9:16"
+      upload_to_youtube:
+        description: "Upload to YouTube after render?"
+        required: true
+        default: false
+        type: boolean
 
-Output only the complete, valid YAML file without omitting any steps.
+permissions:
+  contents: write
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-devanagari
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run video.py
+        env:
+          STAGE: ${{ github.event.inputs.stage }}
+          TOPIC: ${{ github.event.inputs.topic }}
+          DETAILS: ${{ github.event.inputs.details }}
+          LANGUAGE: ${{ github.event.inputs.language }}
+          NUM_SCENES: ${{ github.event.inputs.num_scenes }}
+          ASPECT_RATIO: ${{ github.event.inputs.aspect_ratio }}
+          UPLOAD_TO_YOUTUBE: ${{ github.event.inputs.upload_to_youtube }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python video.py
+
+      - name: Commit workspace files (Plan Stage)
+        if: github.event.inputs.stage == 'plan'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add workspace/
+          if ! git diff --staged --quiet; then
+            git commit -m "Generate story script and image prompts"
+            git push
+          fi
+
+      - name: Upload Final Video Artifact (Render Stage)
+        if: github.event.inputs.stage == 'render'
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: output/final_video.mp4
+          
