@@ -1,3 +1,8 @@
-google-genai
-edge-tts
-requests
+google-genai>=1.0.0
+google-api-python-client>=2.100.0
+google-auth>=2.23.0
+google-auth-httplib2>=0.2.0
+edge-tts>=6.1.12
+gTTS>=2.5.0
+requests>=2.31.0
+Pillow>=10.0.0
