@@ -1,100 +1,21 @@
-name: Make Video
+Update my existing `.github/workflows/make-video.yml` for a two-stage GitHub Actions video workflow (`plan` and `render`) that runs `python video.py` on `ubuntu-latest`.
 
-on:
-  workflow_dispatch:
-    inputs:
-      topic:
-        description: "Video topic or title"
-        required: true
-        type: string
-      language:
-        description: "Script and voiceover language"
-        required: true
-        type: choice
-        default: "English"
-        options:
-          - English
-          - Hindi
-      aspect_ratio:
-        description: "16:9 = 1920x1080 landscape, 9:16 = 1080x1920 Shorts"
-        required: true
-        type: choice
-        default: "16:9"
-        options:
-          - "16:9"
-          - "9:16"
-      duration_seconds:
-        description: "Target duration in seconds (e.g. 45 for Shorts, 240 for long-form)"
-        required: true
-        type: string
-        default: "60"
-      visual_style:
-        description: "Style suffix appended to every image prompt"
-        required: true
-        type: string
-        default: "cinematic historical documentary illustration, moody lighting, clean composition, no text"
-      privacy_status:
-        description: "YouTube upload visibility"
-        required: true
-        type: choice
-        default: "private"
-        options:
-          - private
-          - unlisted
-          - public
+Requirements:
+1. Trigger via `workflow_dispatch` with these inputs:
+   - `stage`: choice (`plan`, `render`), default `plan`
+   - `topic`: string, default `The Untold Inside Drama of the 1947 Partition (Part 1)`
+   - `details`: string, default `16:9 documentary, focus on Cyril Radcliffe's 36-day deadline and closed-door clashes before August 15`
+   - `language`: choice (`English`, `Hindi`), default `English`
+   - `num_scenes`: string, default `16`
+   - `aspect_ratio`: choice (`16:9`, `9:16`), default `16:9`
+   - `upload_to_youtube`: boolean, default `false`
+2. Set `permissions: contents: write` at the workflow or job level so `plan` mode can push generated files back to the repository.
+3. Steps:
+   - Checkout repository (`actions/checkout@v4`) with `fetch-depth: 0` if needed for clean commits.
+   - Set up Python (`actions/setup-python@v5`, version `3.11`) with pip cache.
+   - Install `ffmpeg` (and `fonts-noto-core` / `fonts-noto-cjk` or Devanagari fonts if needed for burned subtitles) via `apt-get`, and install `pip install -r requirements.txt`.
+   - Run `python video.py` passing `STAGE`, `TOPIC`, `DETAILS`, `LANGUAGE`, `NUM_SCENES`, `ASPECT_RATIO`, and `UPLOAD_TO_YOUTUBE` from `github.event.inputs`, plus secrets `GEMINI_API_KEY`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, and `YOUTUBE_REFRESH_TOKEN`.
+   - When `stage == 'plan'`, stage `workspace/`, commit if there are changes (`git diff --staged --quiet` check so empty runs don't fail), and `git push` back to the branch.
+   - When `stage == 'render'`, upload `output/final_video.mp4` as a workflow artifact (`actions/upload-artifact@v4`).
 
-permissions:
-  contents: read
-
-jobs:
-  build-and-upload:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-
-      - name: Install system packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core fonts-noto-core fonts-noto-extra
-          fc-cache -f
-          ffmpeg -version | head -n 1
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Generate and upload video
-        env:
-          TOPIC: ${{ inputs.topic }}
-          LANGUAGE: ${{ inputs.language }}
-          ASPECT_RATIO: ${{ inputs.aspect_ratio }}
-          DURATION_SECONDS: ${{ inputs.duration_seconds }}
-          VISUAL_STYLE: ${{ inputs.visual_style }}
-          PRIVACY_STATUS: ${{ inputs.privacy_status }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: python make_video.py
-
-      - name: Save video as workflow artifact (backup)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: generated-video
-          path: output/
-          if-no-files-found: ignore
-          retention-days: 7
-          
+Output only the complete, valid YAML file without omitting any steps.
