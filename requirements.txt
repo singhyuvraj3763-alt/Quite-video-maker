@@ -1,8 +1,5 @@
-google-genai>=1.0.0
-google-api-python-client>=2.100.0
-google-auth>=2.23.0
-google-auth-httplib2>=0.2.0
-edge-tts>=6.1.12
-gTTS>=2.5.0
-requests>=2.31.0
-Pillow>=10.0.0
+Generate a clean `requirements.txt` for a GitHub Actions Python video pipeline (`video.py`) that uses:
+- `google-genai` (for `gemini-3.5-flash-lite` in the `plan` stage)
+- `google-api-python-client` and `google-auth` (for optional YouTube Data API v3 upload in the `render` stage)
+
+Do NOT include Cloudflare, Pollinations, Sarvam, or TTS packages that are no longer used. Keep versions compatible with Python 3.11 and output only the `requirements.txt` contents.
