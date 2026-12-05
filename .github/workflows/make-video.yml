@@ -69,7 +69,7 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Run video.py
+      - name: Run video script
         env:
           STAGE: ${{ github.event.inputs.stage }}
           TOPIC: ${{ github.event.inputs.topic }}
@@ -83,14 +83,29 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: |
-          if [ -f "video.py" ]; then
-            python video.py
-          elif [ -f "Quite-video-maker/video.py" ]; then
-            cd Quite-video-maker && python video.py
-          else
-            find . -maxdepth 3 -name "video.py" -ls
+          TARGET_SCRIPT=""
+          for candidate in "video.py" "make_video.py" "Quite-video-maker/video.py" "Quite-video-maker/make_video.py"; do
+            if [ -f "$candidate" ]; then
+              TARGET_SCRIPT="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$TARGET_SCRIPT" ]; then
+            TARGET_SCRIPT=$(find . -maxdepth 3 -type f -name "*.py" | grep -E "video\.py$" | head -n 1 || true)
+          fi
+
+          if [ -z "$TARGET_SCRIPT" ]; then
+            echo "No video script found in repository. Listing files:"
+            find . -maxdepth 3 -not -path '*/.*' -ls
             exit 1
           fi
+
+          echo "Running script: $TARGET_SCRIPT"
+          SCRIPT_DIR=$(dirname "$TARGET_SCRIPT")
+          SCRIPT_NAME=$(basename "$TARGET_SCRIPT")
+          cd "$SCRIPT_DIR"
+          python "$SCRIPT_NAME"
 
       - name: Commit workspace files (Plan Stage)
         if: github.event.inputs.stage == 'plan'
