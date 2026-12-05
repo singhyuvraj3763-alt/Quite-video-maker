@@ -437,10 +437,7 @@ def get_scene_image(prompt: str, idx: int) -> Image.Image:
     full = f"{prompt}, {VISUAL_STYLE}"
     im = cloudflare_image(full)
     if im is None:
-        log("   falling back to Pollinations")
-        im = pollinations_image(full)
-    if im is None:
-        log("   falling back to procedural gradient background")
+        log("   Cloudflare failed, using procedural gradient background")
         im = gradient_image(f"{TOPIC}-{idx}")
     return im
 
